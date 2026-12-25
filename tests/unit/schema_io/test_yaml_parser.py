@@ -784,3 +784,22 @@ def test_parsing_limits_require_positive_exact_integers(
 ) -> None:
     with pytest.raises(exception_type):
         DeclarativeParsingLimits(**kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "[" * 5_000 + "]" * 5_000,
+        "{a: " * 5_000 + "1" + "}" * 5_000,
+        "- " * 5_000 + "1",
+        "[" * 5_000,
+    ],
+    ids=["flow-sequence", "flow-mapping", "block-sequence", "unterminated"],
+)
+def test_deep_nesting_is_refused_while_scanning(payload: str) -> None:
+    # Without an early limit PyYAML is quadratic, then exhausts the Python stack.
+    with pytest.raises(DeclarativeSchemaLimitError) as error:
+        YamlSchemaParser().parse(payload)
+
+    assert error.value.limit_name == "nesting_depth"
+    assert error.value.actual == 65

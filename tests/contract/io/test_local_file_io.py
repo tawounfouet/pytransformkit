@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,20 @@ pq = pytest.importorskip("pyarrow.parquet")
 
 from pytransformkit import ResourceReference, RetrySafety, WriteMode
 from pytransformkit.adapters.pyarrow import PyArrowDatasetHandle
-from pytransformkit.errors import ResourcePathViolationError, ResourceWriteError
+from pytransformkit.domain.data.data_types import (
+    BooleanType,
+    DecimalType,
+    FloatType,
+    IntegerType,
+    StringType,
+)
+from pytransformkit.domain.data.field import Field
+from pytransformkit.domain.data.schema import Schema
+from pytransformkit.errors import (
+    ResourcePathViolationError,
+    ResourceReadError,
+    ResourceWriteError,
+)
 from pytransformkit.functions import col
 from pytransformkit.infrastructure.engines.pyarrow.types import PyArrowSchemaInspector
 from pytransformkit.readers import LocalFileReader, PushdownStatus, ReadRequest
@@ -161,5 +175,108 @@ def test_csv_append_is_not_allowed_to_claim_safe_retry(tmp_path: Path) -> None:
                 schema=PyArrowSchemaInspector().inspect(table),
                 mode=WriteMode.APPEND,
                 retry_safety=RetrySafety.SAFE,
+            )
+        )
+
+
+def _append(tmp_path: Path, table: pa.Table, locator: str = "people.csv") -> object:
+    return LocalFileWriter(tmp_path).write(
+        WriteRequest(
+            resource=ResourceReference(scheme="file", locator=locator),
+            handle=PyArrowDatasetHandle(table),
+            schema=PyArrowSchemaInspector().inspect(table),
+            mode=WriteMode.APPEND,
+        )
+    )
+
+
+def test_csv_append_follows_the_existing_header_order(tmp_path: Path) -> None:
+    path = tmp_path / "people.csv"
+    path.write_text("nom,montant\nAda,10\n", encoding="utf-8")
+
+    _append(tmp_path, pa.table({"montant": [99], "nom": ["Bob"]}))
+
+    assert path.read_text(encoding="utf-8").splitlines() == [
+        "nom,montant",
+        "Ada,10",
+        "Bob,99",
+    ]
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        pa.table({"nom": ["Bob"], "montant": [99], "extra": [1]}),
+        pa.table({"nom": ["Bob"]}),
+        pa.table({"nom": ["Bob"], "total": [99]}),
+    ],
+    ids=["extra-column", "missing-column", "renamed-column"],
+)
+def test_csv_append_refuses_another_header_without_writing(
+    tmp_path: Path,
+    table: pa.Table,
+) -> None:
+    path = tmp_path / "people.csv"
+    path.write_text("nom,montant\nAda,10\n", encoding="utf-8")
+    before = path.read_bytes()
+
+    with pytest.raises(ResourceWriteError, match="does not match"):
+        _append(tmp_path, table)
+
+    assert path.read_bytes() == before
+
+
+def test_append_does_not_merge_into_an_unterminated_last_line(tmp_path: Path) -> None:
+    csv_path = tmp_path / "people.csv"
+    csv_path.write_text("nom,montant\nAda,10", encoding="utf-8")
+    jsonl_path = tmp_path / "people.jsonl"
+    jsonl_path.write_text('{"nom": "Ada"}', encoding="utf-8")
+
+    _append(tmp_path, pa.table({"nom": ["Bob"], "montant": [99]}))
+    _append(tmp_path, pa.table({"nom": ["Bob"]}), "people.jsonl")
+
+    assert csv_path.read_text(encoding="utf-8").splitlines()[1:] == ["Ada,10", "Bob,99"]
+    assert jsonl_path.read_text(encoding="utf-8").splitlines() == [
+        '{"nom": "Ada"}',
+        '{"nom": "Bob"}',
+    ]
+
+
+def test_csv_read_applies_the_declared_scalar_types(tmp_path: Path) -> None:
+    (tmp_path / "codes.csv").write_text(
+        "code,amount,price,active\n00123,1,10.50,true\n00456,,2.25,false\n",
+        encoding="utf-8",
+    )
+    schema = Schema(
+        (
+            Field("code", StringType()),
+            Field("amount", FloatType()),
+            Field("price", DecimalType(precision=10, scale=2)),
+            Field("active", BooleanType()),
+            Field("absent", IntegerType()),
+        )
+    )
+
+    result = LocalFileReader(tmp_path).read(
+        ReadRequest(
+            resource=ResourceReference(scheme="file", locator="codes.csv"),
+            expected_schema=schema,
+        )
+    )
+
+    assert result.value.to_pylist() == [
+        {"code": "00123", "amount": 1.0, "price": Decimal("10.50"), "active": True},
+        {"code": "00456", "amount": None, "price": Decimal("2.25"), "active": False},
+    ]
+
+
+def test_csv_read_refuses_values_outside_the_declared_type(tmp_path: Path) -> None:
+    (tmp_path / "ids.csv").write_text("id\n1\nabc\n", encoding="utf-8")
+
+    with pytest.raises(ResourceReadError):
+        LocalFileReader(tmp_path).read(
+            ReadRequest(
+                resource=ResourceReference(scheme="file", locator="ids.csv"),
+                expected_schema=Schema((Field("id", IntegerType()),)),
             )
         )

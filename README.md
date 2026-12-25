@@ -10,7 +10,7 @@ PyTransformKit is an engine-agnostic Python framework for defining typed, compos
        width="100%">
 </p>
 
-> Status: **PyTransformKit 1.2.0 is stable.** The optional Developer CLI, Declarative Schema 1.1, frozen V1, wire and compatibility contracts are release-qualified.
+> Status: **the 1.2 line is stable; 1.2.1 is a corrective release.** The optional Developer CLI, Declarative Schema 1.1, frozen V1, wire and compatibility contracts are release-qualified.
 
 ## Goals
 
@@ -54,7 +54,7 @@ The implementation baseline now covers:
 - **LOT-27 — 1.0 Release Candidate Qualification**
 - **LOT-28 — PyTransformKit 1.0.0 Stable Release**
 
-The current release line is **1.0.0**. LOT-28 stable qualification is the final step of the frozen V1 roadmap.
+LOT-28 closed the frozen V1 roadmap with 1.0.0. The current release line is **1.2** (see [Roadmap status](#roadmap-status)).
 
 ### Canonical V1 model
 
@@ -226,7 +226,7 @@ and
 `docs/specifications/42_PYTRANSFORMKIT_DECLARATIVE_SCHEMA_REFERENCE_EXAMPLES.md`
 for the complete guide and executable examples.
 
-## Developer CLI (1.2 release candidate)
+## Developer CLI
 
 PyTransformKit 1.2 adds the optional `ptk` developer CLI while keeping the
 core package free of mandatory runtime dependencies.
@@ -352,7 +352,7 @@ Current status:
 - V1 stable line: **LOT-00 → LOT-28 complete**;
 - Declarative Schema 1.1 line: **LOT-29 → LOT-43 complete**;
 - Developer CLI 1.2 line: **LOT-44 → LOT-59 complete**;
-- current stable package: **1.2.0**.
+- current release line: **1.2**, latest corrective version **1.2.1** (see `CHANGELOG.md`).
 
 ## Development
 

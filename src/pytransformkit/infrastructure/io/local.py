@@ -26,6 +26,14 @@ from pytransformkit.application.io import (
     WriteResult,
 )
 from pytransformkit.application.ports import ArrowExportablePhysicalHandle
+from pytransformkit.domain.data.data_types import (
+    BooleanType,
+    DecimalType,
+    FloatType,
+    IntegerType,
+    StringType,
+)
+from pytransformkit.domain.data.schema import Schema
 from pytransformkit.domain.expressions.binary import BinaryExpression
 from pytransformkit.domain.expressions.literals import Literal
 from pytransformkit.domain.expressions.operators import BinaryOperator, UnaryOperator
@@ -52,7 +60,10 @@ from pytransformkit.errors.io import (
 from pytransformkit.infrastructure.engines.pyarrow.expressions import (
     PyArrowExpressionCompiler,
 )
-from pytransformkit.infrastructure.engines.pyarrow.types import PyArrowSchemaInspector
+from pytransformkit.infrastructure.engines.pyarrow.types import (
+    PyArrowSchemaInspector,
+    PyArrowTypeMapper,
+)
 
 
 class LocalFilePathResolver:
@@ -166,7 +177,12 @@ class LocalFileReader:
             )
 
         if resource_format is ResourceFormat.CSV:
-            table = pa_csv.read_csv(path)
+            table = pa_csv.read_csv(
+                path,
+                convert_options=pa_csv.ConvertOptions(
+                    column_types=_csv_column_types(request.expected_schema),
+                ),
+            )
         elif resource_format is ResourceFormat.JSONL:
             table = pa_json.read_json(path)
         elif resource_format is ResourceFormat.ARROW_IPC:
@@ -370,6 +386,10 @@ class LocalFileWriter:
             )
 
         before = path.stat().st_size if path.exists() else 0
+        if resource_format is ResourceFormat.CSV and before > 0:
+            # Checked before touching the file, so a mismatch is a clean failure
+            # and not an UNKNOWN_OUTCOME.
+            table = _align_to_csv_header(path, table)
         try:
             if resource_format is ResourceFormat.CSV:
                 _append_csv(path, table)
@@ -496,6 +516,51 @@ def _and_expressions(
     return left & right
 
 
+def _csv_column_types(schema: Schema | None) -> dict[str, pa.DataType]:
+    """Return the declared CSV types whose inference would lose information.
+
+    Without them ``00123`` declared as text is read as the integer 123. Temporal
+    and nested columns stay inferred: their textual form depends on the file.
+    """
+    if schema is None:
+        return {}
+    mapper = PyArrowTypeMapper()
+    return {
+        field.name: mapper.to_native(field.data_type)
+        for field in schema.fields
+        if isinstance(
+            field.data_type,
+            (StringType, BooleanType, IntegerType, FloatType, DecimalType),
+        )
+    }
+
+
+def _align_to_csv_header(path: Path, table: pa.Table) -> pa.Table:
+    """Order the table like the existing CSV header, or refuse the append."""
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as stream:
+            header = next(csv.reader(stream), [])
+    except (OSError, UnicodeDecodeError, csv.Error) as error:
+        raise ResourceWriteError(
+            f"Cannot read the CSV header of append target {path.name!r}."
+        ) from error
+
+    if sorted(header) != sorted(table.column_names) or len(set(header)) != len(header):
+        raise ResourceWriteError(
+            f"Cannot append to {path.name!r}: its CSV header {header!r} does not "
+            f"match the output columns {table.column_names!r}."
+        )
+    return table.select(header)
+
+
+def _lacks_final_newline(path: Path) -> bool:
+    if not path.exists() or path.stat().st_size == 0:
+        return False
+    with path.open("rb") as stream:
+        stream.seek(-1, os.SEEK_END)
+        return stream.read(1) not in {b"\n", b"\r"}
+
+
 def _write_jsonl(path: Path, table: pa.Table) -> None:
     with path.open("w", encoding="utf-8", newline="") as stream:
         for row in table.to_pylist():
@@ -504,7 +569,10 @@ def _write_jsonl(path: Path, table: pa.Table) -> None:
 
 
 def _append_jsonl(path: Path, table: pa.Table) -> None:
+    unterminated = _lacks_final_newline(path)
     with path.open("a", encoding="utf-8", newline="") as stream:
+        if unterminated:
+            stream.write("\n")
         for row in table.to_pylist():
             stream.write(json.dumps(row, default=str, ensure_ascii=False))
             stream.write("\n")
@@ -512,7 +580,10 @@ def _append_jsonl(path: Path, table: pa.Table) -> None:
 
 def _append_csv(path: Path, table: pa.Table) -> None:
     exists = path.exists() and path.stat().st_size > 0
+    unterminated = _lacks_final_newline(path)
     with path.open("a", encoding="utf-8", newline="") as stream:
+        if unterminated:
+            stream.write("\r\n")
         writer = csv.DictWriter(stream, fieldnames=table.column_names)
         if not exists:
             writer.writeheader()

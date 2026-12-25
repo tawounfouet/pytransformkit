@@ -1,8 +1,10 @@
 """Compilation of logical Expressions to Pandas values."""
 
-from collections.abc import Mapping
+import operator as operators
+from collections.abc import Callable, Mapping
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from pytransformkit.domain.expressions.base import Expression
@@ -20,6 +22,15 @@ from pytransformkit.domain.expressions.predicates import (
 from pytransformkit.domain.expressions.references import ColumnReference
 from pytransformkit.domain.expressions.unary import UnaryExpression
 from pytransformkit.errors.engine import AdapterError
+
+_COMPARISONS: dict[BinaryOperator, Callable[[Any, Any], Any]] = {
+    BinaryOperator.EQ: operators.eq,
+    BinaryOperator.NE: operators.ne,
+    BinaryOperator.LT: operators.lt,
+    BinaryOperator.LE: operators.le,
+    BinaryOperator.GT: operators.gt,
+    BinaryOperator.GE: operators.ge,
+}
 
 
 class PandasExpressionCompiler:
@@ -42,7 +53,7 @@ class PandasExpressionCompiler:
         if isinstance(expression, UnaryExpression):
             operand = self.compile(expression.operand, dataframe)
             if expression.operator is UnaryOperator.NOT:
-                return ~operand
+                return _logical_not(operand)
             if expression.operator is UnaryOperator.NEGATE:
                 return -operand
             raise AdapterError(
@@ -53,7 +64,9 @@ class PandasExpressionCompiler:
             return self._is_null(self.compile(expression.operand, dataframe))
 
         if isinstance(expression, IsNotNullExpression):
-            return ~self._is_null(self.compile(expression.operand, dataframe))
+            return _logical_not(
+                self._is_null(self.compile(expression.operand, dataframe))
+            )
 
         if isinstance(expression, FunctionCall):
             return self._compile_function(expression, dataframe)
@@ -71,32 +84,17 @@ class PandasExpressionCompiler:
         right = self.compile(expression.right, dataframe)
         operator = expression.operator
 
-        if (_is_null_scalar(left) or _is_null_scalar(right)) and operator in {
-            BinaryOperator.EQ,
-            BinaryOperator.NE,
-            BinaryOperator.LT,
-            BinaryOperator.LE,
-            BinaryOperator.GT,
-            BinaryOperator.GE,
-        }:
+        if (_is_null_scalar(left) or _is_null_scalar(right)) and operator in (
+            _COMPARISONS
+        ):
             return pd.Series(
                 pd.NA,
                 index=dataframe.index,
                 dtype="boolean",
             )
 
-        if operator is BinaryOperator.EQ:
-            return left == right
-        if operator is BinaryOperator.NE:
-            return left != right
-        if operator is BinaryOperator.LT:
-            return left < right
-        if operator is BinaryOperator.LE:
-            return left <= right
-        if operator is BinaryOperator.GT:
-            return left > right
-        if operator is BinaryOperator.GE:
-            return left >= right
+        if operator in _COMPARISONS:
+            return _compare(left, right, _COMPARISONS[operator])
         if operator is BinaryOperator.ADD:
             return left + right
         if operator is BinaryOperator.SUB:
@@ -106,9 +104,9 @@ class PandasExpressionCompiler:
         if operator is BinaryOperator.DIV:
             return left / right
         if operator is BinaryOperator.AND:
-            return left & right
+            return _as_boolean(left) & _as_boolean(right)
         if operator is BinaryOperator.OR:
-            return left | right
+            return _as_boolean(left) | _as_boolean(right)
 
         raise AdapterError(f"Unsupported binary operator {operator.value!r}.")
 
@@ -162,7 +160,7 @@ class PandasExpressionCompiler:
     @staticmethod
     def _is_null(value: Any) -> Any:
         if isinstance(value, pd.Series):
-            return value.map(_logical_is_null_scalar).astype("boolean")
+            return logical_null_mask(value).astype("boolean")
         return _logical_is_null_scalar(value)
 
 
@@ -239,6 +237,64 @@ def _convert_timezone(
     if _is_null_scalar(value):
         return pd.NaT
     return pd.Timestamp(value).tz_convert(target)
+
+
+def logical_null_mask(series: Any) -> Any:
+    """Return which rows are logically NULL, keeping IEEE NaN distinct from NULL."""
+    dtype = series.dtype
+    if dtype == "object":
+        return series.map(_logical_is_null_scalar).astype("bool")
+    if isinstance(dtype, np.dtype) and dtype.kind == "f":
+        # A NumPy float column has no NULL representation: NaN is a value.
+        return pd.Series(False, index=series.index, dtype="bool")
+    return series.isna()
+
+
+def _compare(
+    left: Any,
+    right: Any,
+    comparison: Callable[[Any, Any], Any],
+) -> Any:
+    """Compare with SQL three-valued logic: a NULL operand yields NULL.
+
+    Pandas only does this for its nullable dtypes. For object, str and datetime
+    columns a missing value compares unequal to everything, or raises.
+    """
+    operands = [item for item in (left, right) if isinstance(item, pd.Series)]
+    nulls = None
+    for operand in operands:
+        mask = logical_null_mask(operand).to_numpy(dtype="bool", copy=True)
+        nulls = mask if nulls is None else nulls | mask
+    if nulls is None or not nulls.any():
+        return comparison(left, right)
+
+    known = ~nulls
+    compared = comparison(
+        left.iloc[known] if isinstance(left, pd.Series) else left,
+        right.iloc[known] if isinstance(right, pd.Series) else right,
+    )
+    values = np.zeros(len(nulls), dtype="bool")
+    values[known] = compared.to_numpy(dtype="bool", na_value=False)
+    return pd.Series(
+        pd.arrays.BooleanArray(values, nulls),
+        index=operands[0].index,
+    )
+
+
+def _as_boolean(value: Any) -> Any:
+    """Give object boolean columns NULL-aware logical operators."""
+    if isinstance(value, pd.Series) and value.dtype == "object":
+        return value.astype("boolean")
+    return pd.NA if value is None else value
+
+
+def _logical_not(value: Any) -> Any:
+    if isinstance(value, pd.Series):
+        return ~_as_boolean(value)
+    if _is_null_scalar(value):
+        return pd.NA
+    # ``~True`` is the truthy integer -2 for a Python bool.
+    return not value
 
 
 def _is_null_scalar(value: Any) -> bool:

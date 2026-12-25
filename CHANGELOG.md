@@ -8,6 +8,47 @@ The project follows Semantic Versioning and PEP 440 for pre-release versions.
 
 No changes yet.
 
+## [1.2.1] - Unreleased
+
+Corrective release. No public signature, wire contract or error code changes.
+Several operations that silently returned wrong data now return the right data
+or fail explicitly.
+
+### Fixed
+
+- Pandas: NULL values read from Parquet, CSV, JSONL or Arrow IPC are kept instead
+  of becoming NaN, so `is_null()`, `is_not_null()`, `!=` and `NOT` filters agree
+  with Polars and DuckDB. Integer columns with NULL stay integers.
+- Pandas: missing values in native `str`, `object` and datetime columns, and in
+  integer columns that Pandas upcast to float, are recognised as NULL.
+- Pandas: unmatched rows of left, right and full joins hold NULL instead of NaN.
+- Pandas: an out-of-range integer cast raises with `CastPolicy.RAISE` and yields
+  NULL with `CastPolicy.NULL`. It used to wrap around, 300 to int8 giving 44.
+- Pandas: a full join with `NullJoinPolicy.NEVER_MATCH` and a NULL key no longer
+  crashes.
+- Pandas: a right or full join whose right key is named like another left column
+  fills the key from the right side instead of that left column.
+- Pandas: `~lit(True)` is false. It used to keep every row.
+- Polars: a right join on keys with different names no longer fails.
+- CSV append writes columns in the order of the existing header, and refuses a
+  different set of columns before touching the file.
+- CSV and JSONL append no longer merge the first new row into a last line that
+  has no line ending.
+- CSV read applies the declared string, boolean, integer, float and decimal
+  types: `00123` declared as a string stays `00123`. A value that does not fit
+  its declared type is now a read error.
+- Declarative YAML nested deeper than 64 levels is refused while scanning. A
+  10 kB document could use the CPU for several seconds.
+
+### Changed
+
+- Results of the Pandas engine use nullable dtypes (`Int64`, `Float64`,
+  `boolean`, `string`) for resources read by the framework and for the optional
+  side of outer joins.
+- Minimum versions now match what the test suite supports: DuckDB 1.5, Polars
+  1.24 and Typer 0.24. The previous bounds installed versions that failed.
+- CI runs the complete suite with every engine, and with the minimum versions.
+
 ## [1.2.0] - 2026-10-03
 
 ### Added

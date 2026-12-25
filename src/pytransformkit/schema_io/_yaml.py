@@ -371,8 +371,38 @@ class YamlSchemaParser:
         *,
         source: str | None,
     ) -> None:
+        tokens = yaml_module.tokens
+        openings = (
+            tokens.BlockMappingStartToken,
+            tokens.BlockSequenceStartToken,
+            tokens.FlowMappingStartToken,
+            tokens.FlowSequenceStartToken,
+        )
+        closings = (
+            tokens.BlockEndToken,
+            tokens.FlowMappingEndToken,
+            tokens.FlowSequenceEndToken,
+        )
+        depth = 0
         try:
             for token in yaml_module.scan(text, Loader=loader_type):
+                # Enforced while scanning: parsing deep nesting is quadratic and
+                # recursive, so the later value audit would come too late.
+                if isinstance(token, openings):
+                    depth += 1
+                    if depth > self._limits.max_nesting_depth:
+                        raise DeclarativeSchemaLimitError(
+                            "nesting_depth",
+                            self._limits.max_nesting_depth,
+                            depth,
+                            context=_context_from_mark(
+                                source,
+                                token.start_mark,
+                                object_path="$",
+                            ),
+                        )
+                elif isinstance(token, closings):
+                    depth -= 1
                 if isinstance(token, yaml_module.tokens.AnchorToken):
                     self._parse_error(
                         "YAML anchors are forbidden.",

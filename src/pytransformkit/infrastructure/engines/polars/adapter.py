@@ -726,20 +726,28 @@ def _join(
     }
     nulls_equal = transformation.nulls is NullJoinPolicy.MATCH
 
-    try:
-        return left.join(
-            right,
-            nulls_equal=nulls_equal,
-            coalesce=True,
-            **kwargs,
+    left_columns = _polars_columns(left)
+    result = left.join(
+        right,
+        nulls_equal=nulls_equal,
+        coalesce=True,
+        **kwargs,
+    )
+    if transformation.how is not JoinType.RIGHT:
+        return result
+
+    # A coalesced right join keeps the right key columns and drops the left ones,
+    # while the logical Schema exposes the key under its left name.
+    renamed = {
+        left_key: pl.col(
+            f"{right_key}{transformation.right_suffix}"
+            if right_key in left_columns and right_key not in left_keys
+            else right_key
         )
-    except TypeError:
-        # Compatibility with early Polars 1.x releases.
-        return left.join(
-            right,
-            join_nulls=nulls_equal,
-            **kwargs,
-        )
+        for left_key, right_key in zip(left_keys, right_keys, strict=True)
+        if left_key != right_key
+    }
+    return result.with_columns(**renamed) if renamed else result
 
 
 def _package_version() -> str:

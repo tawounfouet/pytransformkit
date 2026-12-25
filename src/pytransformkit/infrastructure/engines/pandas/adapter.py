@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
+from functools import total_ordering
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
@@ -88,6 +89,12 @@ from pytransformkit.infrastructure.engines.pandas.expressions import (
 from pytransformkit.infrastructure.engines.pandas.handle import (
     PandasDatasetHandle,
 )
+from pytransformkit.infrastructure.engines.pandas.nulls import (
+    arrow_to_pandas,
+    integer_overflow_mask,
+    restore_integer_nulls,
+    to_nullable,
+)
 from pytransformkit.infrastructure.engines.pandas.quality import PandasQualityEvaluator
 from pytransformkit.infrastructure.engines.pandas.types import PandasTypeMapper
 from pytransformkit.infrastructure.engines.pandas.windows import PandasWindowCompiler
@@ -127,7 +134,7 @@ class PandasAdapter:
         if not isinstance(value, (pa.Table, pa.RecordBatch)):
             raise TypeError("PandasAdapter.bind_arrow requires Arrow tabular data.")
         table = value if isinstance(value, pa.Table) else pa.Table.from_batches([value])
-        return PandasDatasetHandle(table.to_pandas())
+        return PandasDatasetHandle(arrow_to_pandas(table))
 
     def execute(
         self,
@@ -176,7 +183,10 @@ class PandasAdapter:
                     raise AdapterError(
                         "Input PhysicalHandle engine does not match Pandas."
                     )
-                values[node.node_id] = handle.dataframe.copy(deep=False)
+                values[node.node_id] = restore_integer_nulls(
+                    handle.dataframe.copy(deep=False),
+                    node.output_schema,
+                )
                 continue
 
             if node.kind is PipelineNodeKind.TRANSFORMATION:
@@ -576,6 +586,14 @@ class PandasAdapter:
                 )
             except AdapterError:
                 continue
+            if (
+                isinstance(field.data_type, IntegerType)
+                and integer_overflow_mask(result[field.name], field.data_type).any()
+            ):
+                raise AdapterError(
+                    f"Field {field.name!r} holds values outside the range of its "
+                    f"declared type {native_type}."
+                )
             result[field.name] = result[field.name].astype(native_type)
         return result
 
@@ -644,6 +662,15 @@ class PandasAdapter:
 
         if isinstance(data_type, IntegerType):
             converted = pd.to_numeric(series, errors=errors)
+            overflow = integer_overflow_mask(converted, data_type)
+            if overflow.any():
+                if transformation.policy is not CastPolicy.NULL:
+                    raise AdapterError(
+                        f"Cannot cast field {str(transformation.field)!r} to "
+                        f"{self._type_mapper.to_native(data_type)}: "
+                        f"{int(overflow.sum())} value(s) out of range."
+                    )
+                converted = to_nullable(converted).mask(overflow, pd.NA)
             return converted.astype(self._type_mapper.to_native(data_type))
 
         if isinstance(data_type, FloatType):
@@ -866,6 +893,12 @@ def _join(
         JoinType.FULL: "outer",
     }[transformation.how]
 
+    # Rows without a match must become NULL, not NaN.
+    if transformation.how in {JoinType.RIGHT, JoinType.FULL}:
+        left_work = _nullable_columns(left_work)
+    if transformation.how in {JoinType.LEFT, JoinType.FULL}:
+        right_work = _nullable_columns(right_work)
+
     result = left_work.merge(
         right_work,
         left_on=left_keys,
@@ -873,18 +906,25 @@ def _join(
         how=how,
         suffixes=("", transformation.right_suffix),
         sort=False,
+        indicator=_JOIN_MATCH,
     )
+    result = _restore_unmatched_nulls(result, left, right, transformation)
     if transformation.how in {JoinType.RIGHT, JoinType.FULL}:
         for left_key, right_key in zip(
             left_keys,
             right_keys,
             strict=True,
         ):
-            if left_key == right_key or right_key not in result.columns:
+            if left_key == right_key:
                 continue
+            source = (
+                f"{right_key}{transformation.right_suffix}"
+                if right_key in left.columns
+                else right_key
+            )
             result[left_key] = result[left_key].where(
                 ~result[left_key].isna(),
-                result[right_key],
+                result[source],
             )
     return _restore_null_sentinels(result)
 
@@ -921,12 +961,71 @@ def _prepare_null_join_keys(
     return left_work, right_work
 
 
+_JOIN_MATCH = "__pytransformkit_join_match__"
+
+
+@total_ordering
 class _NullSentinel:
+    """Join key that matches nothing and sorts after every real key.
+
+    Pandas sorts the keys of an outer merge, so the sentinel must be comparable
+    with any key type.
+    """
+
     __slots__ = ("side", "index")
 
     def __init__(self, side: str, index: int) -> None:
         self.side = side
         self.index = index
+
+    def __lt__(self, other: object) -> bool:
+        if isinstance(other, _NullSentinel):
+            return (self.side, self.index) < (other.side, other.index)
+        return False
+
+
+def _nullable_columns(dataframe: Any) -> Any:
+    result = dataframe.copy(deep=False)
+    for column in result.columns:
+        result[column] = to_nullable(result[column])
+    return result
+
+
+def _restore_unmatched_nulls(
+    result: Any,
+    left: Any,
+    right: Any,
+    transformation: JoinTransformation,
+) -> Any:
+    """Replace the NaN that Pandas writes into unmatched object cells by NULL."""
+    match = result[_JOIN_MATCH]
+    result = result.drop(columns=[_JOIN_MATCH])
+    shared_keys = {
+        str(key.left) for key in transformation.keys if str(key.left) == str(key.right)
+    }
+    sides = (
+        ("right_only", {str(name): str(name) for name in left.columns}),
+        (
+            "left_only",
+            {
+                str(name): (
+                    f"{name}{transformation.right_suffix}"
+                    if name in left.columns
+                    else str(name)
+                )
+                for name in right.columns
+            },
+        ),
+    )
+    for unmatched, names in sides:
+        rows = (match == unmatched).to_numpy()
+        if not rows.any():
+            continue
+        for name, output_name in names.items():
+            if name in shared_keys or result[output_name].dtype != "object":
+                continue
+            result[output_name] = result[output_name].mask(rows, pd.NA)
+    return result
 
 
 def _restore_null_sentinels(dataframe: Any) -> Any:

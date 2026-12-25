@@ -1323,12 +1323,10 @@ The CI matrix verifies Python 3.11, 3.12, 3.13 and 3.14 plus dedicated Pandas, P
 
 ## 21. What comes next
 
-The revised V1 roadmap continues with:
+The V1 roadmap is complete: 1.0.0 is stable, followed by Declarative Schema in
+1.1 and the Developer CLI in 1.2. `CHANGELOG.md` lists what each version changed.
 
-- **LOT-27** — 1.0 Release Candidate;
-- **LOT-28** — 1.0.0 Stable.
-
-The normative roadmap is:
+The normative V1 roadmap was:
 
 ~~~text
 docs/specifications/PYTRANSFORMKIT_V1_REVISED_IMPLEMENTATION_ROADMAP.md
@@ -1338,7 +1336,7 @@ docs/specifications/PYTRANSFORMKIT_V1_REVISED_IMPLEMENTATION_ROADMAP.md
 
 ## 22. Recommended experimentation workflow
 
-While PyTransformKit is pre-1.0:
+To check a transformation before relying on it:
 
 1. define the logical input Schema;
 2. author a TransformationPlan without native engine objects;

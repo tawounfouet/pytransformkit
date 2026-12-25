@@ -1,6 +1,8 @@
 # Security Policy
 
-PyTransformKit is pre-1.0 and does not yet publish a formal long-term support window.
+PyTransformKit is stable since 1.0.0. Security fixes are made on the latest
+release line (currently 1.2); there is no formal long-term support window for
+older lines.
 
 ## Reporting a vulnerability
 

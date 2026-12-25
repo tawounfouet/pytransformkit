@@ -150,6 +150,18 @@ input representation still carries it. If an upstream Pandas construction has
 already collapsed a Python `None` into IEEE NaN before binding, that lost
 information cannot be reconstructed by the framework.
 
+Since 1.2.1 the Pandas adapter never causes that loss itself:
+
+- resources read by the framework are bound to nullable Pandas dtypes;
+- rows left unmatched by an outer join hold NULL, not NaN;
+- a native float column declared as an integer has its NaN read as NULL, because
+  an integer cannot be NaN;
+- missing values in `str`, `object` and datetime columns are NULL, and comparing
+  them yields NULL.
+
+A native NumPy float column declared as a float keeps NaN as a value. Use the
+`Float64` dtype to bind NULL floats from Pandas.
+
 ## Customer 360 reference gate
 
 LOT-24 includes one canonical multi-input TransformationPlan:

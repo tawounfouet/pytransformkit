@@ -47,6 +47,50 @@ jobs:
       - name: Run tests
         run: pytest --cov=pytransformkit --cov-report=term-missing
 
+  # The jobs below install one engine each and skip the other suites. This one
+  # runs every test in a single process with all optional dependencies.
+  all-engines:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install every optional dependency
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,cli,yaml,performance]"
+      - name: Run the complete test suite
+        run: pytest
+
+  # Keep these pins equal to the lower bounds declared in pyproject.toml.
+  minimum-versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install the lowest supported dependency versions
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,cli,yaml,performance]" \
+            "pandas==2.2.0" \
+            "polars==1.24.0" \
+            "pyarrow==20.0.0" \
+            "duckdb==1.5.0" \
+            "typer==0.24.0" \
+            "rich==13.0.0" \
+            "PyYAML==6.0"
+      - name: Run the complete test suite
+        run: pytest
+
   pandas-contract:
     runs-on: ubuntu-latest
     steps:
@@ -297,9 +341,9 @@ jobs:
           .api-freeze-venv/bin/python -m pip install dist/*.whl
           .api-freeze-venv/bin/python -m pip install \
             "pandas>=2.2,<4" \
-            "polars>=1.0,<2" \
+            "polars>=1.24,<2" \
             "pyarrow>=20,<26" \
-            "duckdb>=1.4,<2"
+            "duckdb>=1.5,<2"
       - name: Verify built-wheel public API freeze
         run: |
           .api-freeze-venv/bin/python scripts/public_api_snapshot.py \

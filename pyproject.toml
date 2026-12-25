@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pytransformkit"
-version = "1.2.0"
+version = "1.2.1"
 description = "Engine-agnostic data transformation framework for Python."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -35,7 +35,7 @@ dependencies = []
 
 [project.optional-dependencies]
 cli = [
-  "typer>=0.12,<1",
+  "typer>=0.24,<1",
   "rich>=13,<15",
 ]
 yaml = [
@@ -54,13 +54,13 @@ pandas = [
   "pandas>=2.2,<4",
 ]
 polars = [
-  "polars>=1.0,<2",
+  "polars>=1.24,<2",
 ]
 pyarrow = [
   "pyarrow>=20,<26",
 ]
 duckdb = [
-  "duckdb>=1.4,<2",
+  "duckdb>=1.5,<2",
   "pyarrow>=20,<26",
 ]
 io = [
@@ -68,9 +68,9 @@ io = [
 ]
 performance = [
   "pandas>=2.2,<4",
-  "polars>=1.0,<2",
+  "polars>=1.24,<2",
   "pyarrow>=20,<26",
-  "duckdb>=1.4,<2",
+  "duckdb>=1.5,<2",
 ]
 
 [project.scripts]
@@ -103,7 +103,8 @@ show_error_codes = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-ra"
+# importlib: several engine suites share the same test file names.
+addopts = "-ra --import-mode=importlib"
 markers = [
   "unit: fast isolated tests",
   "architecture: architectural boundary tests",
@@ -124,5 +125,5 @@ show_missing = true
 skip_covered = true
 
 [[tool.mypy.overrides]]
-module = ["pandas", "pandas.*", "polars", "polars.*", "pyarrow", "pyarrow.*", "duckdb", "duckdb.*", "typer", "typer.*", "rich", "rich.*"]
+module = ["numpy", "numpy.*", "pandas", "pandas.*", "polars", "polars.*", "pyarrow", "pyarrow.*", "duckdb", "duckdb.*", "typer", "typer.*", "rich", "rich.*"]
 ignore_missing_imports = true
